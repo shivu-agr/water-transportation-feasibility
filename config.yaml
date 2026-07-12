@@ -1,0 +1,241 @@
+# India River/Canal Boat Transport Siting - configuration
+# All tunable parameters live here. Edit and re-run run_pipeline.py.
+
+# --- Google Earth Engine ---
+gee:
+  # Your Google Cloud project id registered for Earth Engine.
+  # Required for ee.Initialize(project=...). See README for one-time setup.
+  project: "REPLACE_WITH_YOUR_GEE_PROJECT_ID"  # a project REGISTERED for Earth Engine (see README)
+  # Candidates per Earth Engine computeFeatures request. Reductions are batched to
+  # avoid "Computation timed out." on country-scale runs. Lower this if you still
+  # time out (heavier per-reach reductions); raise it for fewer round-trips.
+  batch_size: 300
+
+# --- Area of interest ---
+aoi:
+  # ISO country used to clip India from FAO GAUL boundaries.
+  country_name: "India"
+  # Optional bounding box override [min_lon, min_lat, max_lon, max_lat].
+  # Leave null to use the full country boundary. Example quick-test region
+  # (Ganga near Patna): [85.0, 25.4, 85.4, 25.8]
+  bbox: null
+
+# --- Water permanence extraction (JRC Global Surface Water) ---
+water:
+  gsw_asset: "JRC/GSW1_4/GlobalSurfaceWater"
+  # Minimum months per year water must be present (0-12). 11+ => essentially year-round.
+  min_seasonality: 11
+  # Minimum % of the 1984-2021 record water was present.
+  min_occurrence: 85
+  # Minimum % year-to-year recurrence.
+  min_recurrence: 80
+  # Reject corridors that are drying: minimum allowed normalized change (epoch1 vs epoch2), %.
+  min_change_norm: -25
+  # Analysis scale in metres for per-cell reductions (finer = more accurate, slower).
+  scale_m: 90
+  # Coarser scale (metres) used only to vectorize corridors for candidate tiling.
+  # Larger keeps the polygon count tractable across all of India.
+  vectorize_scale_m: 300
+
+# --- Candidate generation ---
+candidates:
+  # "reaches" = linear river segments (recommended); "hexagons" = legacy H3 grid.
+  method: "reaches"
+  # Buffer (metres) around a candidate used for population / infra / economic context.
+  context_buffer_m: 10000
+
+  # -- Reach parameters (method: reaches) --
+  # Length of each river segment (km). Tunable for experimentation.
+  reach_length_km: 20
+  # Minimum mean channel width (m) to be considered navigable; reaches below are
+  # dropped (hard feasibility gate). Tunable for experimentation.
+  min_channel_width_m: 40
+  # Only keep rivers with at least this long-term average discharge (m3/s).
+  min_discharge_cms: 40
+  # Corridor buffer (m) around the reach centerline for width / water-area measurement.
+  reach_buffer_m: 2000
+
+  # -- Legacy hexagon parameters (method: hexagons) --
+  h3_resolution: 7          # ~5 km edge hexagons
+  min_water_area_sqkm: 0.2
+
+# --- River network (HydroSHEDS Free-Flowing Rivers: centerlines + discharge) ---
+river:
+  ffr_asset: "WWF/HydroSHEDS/v1/FreeFlowingRivers"
+
+# --- Population (WorldPop) ---
+population:
+  worldpop_collection: "WorldPop/GP/100m/pop"
+  year: 2020
+
+# --- Income proxy (Meta Relative Wealth Index) ---
+income:
+  # HDX resource for India + Pakistan RWI (2.4 km). Downloaded into data/ on first run.
+  rwi_download_url: "https://data.humdata.org/dataset/76f2a2ea-ba50-40f5-b79c-db95d668b843/resource/977923ab-c65a-4203-b216-e4b7483d56a5/download/ind_pak_relative_wealth_index.csv"
+  rwi_local_csv: "data/ind_pak_relative_wealth_index.csv"
+  # RWI points within this radius (metres) of a hex centroid are averaged.
+  join_radius_m: 5000
+
+# --- Goods / freight infrastructure (curated official local datasets) ---
+# Small GeoParquet/CSV auto-downloaded to data/infra/ on first run. Fast, offline
+# and reliable (official GatiShakti/MoRTH + Indian Railways + OurAirports), instead
+# of parsing a multi-GB raw OSM PBF.
+infra:
+  data_dir: "data/infra"
+  # Search radius (metres) around each hex centroid for counting freight nodes.
+  search_radius_m: 15000
+  sources:
+    # National Highways (MoRTH GatiShakti).
+    highway: "https://github.com/yashveeeeeeer/india-geodata/releases/download/infra%2Fnational-highways/GatiShakti_MORTH_National_Highways.parquet"
+    # Railway tracks (GatiShakti).
+    railway: "https://github.com/yashveeeeeeer/india-geodata/releases/download/infra%2Frailways/GatiShakti_Railway_tracks.parquet"
+    # Railway stations (GatiShakti).
+    station: "https://github.com/yashveeeeeeer/india-geodata/releases/download/infra%2Frailways/GatiShakti_Railway_stations.parquet"
+    # Railway goods sheds = freight-handling nodes (used as the "industrial"/goods proxy).
+    goods_shed: "https://github.com/yashveeeeeeer/india-geodata/releases/download/infra%2Frailways/GatiShakti_Railway_Goods_Sheds.parquet"
+  # Airports via OurAirports (global CSV, filtered to India).
+  airports_csv_url: "https://davidmegginson.github.io/ourairports-data/airports.csv"
+  airport_types: ["large_airport", "medium_airport"]
+
+  # -- Optional extra freight-node sources, merged into the "industrial" layer --
+  # Toggle these to A/B test whether OSM / port data helps or adds noise. Kept in
+  # separate files so you can load them together or independently.
+  # OSM landuse=industrial (actual factory zones). Requires a one-time offline parse:
+  #   python scripts/extract_osm_industrial.py
+  use_osm_industrial: true
+  osm_industrial_path: "data/infra/osm_industrial.parquet"
+  # Official river jetties/terminals (already downloaded). NOTE: these sit on
+  # existing waterways, so enabling them can leak label information - off by default.
+  use_waterway_facilities: true
+  waterway_facilities_paths:
+    - "data/labels/WRIS_Waterway_facilities.parquet"
+    - "data/labels/SOI_Waterway_facilities.parquet"
+
+# --- Extra Earth Engine features (economic activity, development, land, terrain) ---
+features:
+  # VIIRS night-time lights: proxy for economic activity / electrification.
+  nightlights_collection: "NOAA/VIIRS/DNB/MONTHLY_V1/VCMSLCFG"
+  nightlights_year: 2022
+  # GHSL built-up surface fraction: urbanisation / infrastructure density.
+  ghsl_builtup_asset: "JRC/GHSL/P2023A/GHS_BUILT_S/2020"
+  # ESA WorldCover cropland fraction: agricultural goods potential.
+  worldcover_asset: "ESA/WorldCover/v200"
+  # Terrain slope (deg) from SRTM: flatter land = better for terminals/ports.
+  dem_asset: "USGS/SRTMGL1_003"
+
+# --- National Waterways prior (IWAI) ---
+priors:
+  # Optional local vector file (GeoJSON/shp) of the 111 National Waterways.
+  # If present, candidates near a waterway get a score boost. See README for
+  # where to obtain it. Leave the file absent to skip the boost.
+  national_waterways_path: "data/national_waterways.geojson"
+  # Boost applied to a candidate's final score if it lies on/near an official
+  # National Waterway (fraction, e.g. 0.15 => +15% relative boost).
+  national_waterway_boost: 0.15
+  national_waterway_buffer_m: 5000
+
+# --- Scoring / modeling ---
+scoring:
+  # Model used to produce the final suitability score. One of:
+  #   weighted  - transparent weighted sum of normalized features (no labels).
+  #   ml        - weak-supervised Gradient Boosting trained on National Waterways
+  #               as positive labels (PU learning); out-of-fold probability.
+  #   bayesian  - Bayesian logistic regression (Laplace approx) on the same labels;
+  #               posterior probability WITH uncertainty (credible intervals).
+  #   multitask - shared "start a boat here?" head + separate freight & passenger
+  #               heads (Bayesian). Outputs start probability, per-kind probabilities
+  #               with uncertainty, and a recommended kind (freight/passenger/both).
+  method: "multitask"
+  # Normalization method for features: "minmax" or "percentile".
+  normalize: "percentile"
+  top_n: 25
+  # Weights for the "weighted" method (renormalized to sum to 1). Each key maps to
+  # an engineered <key>_score feature. Unlisted features are ignored by "weighted".
+  weights:
+    water_permanence: 0.22
+    water_trend: 0.05
+    water_size: 0.08
+    freight_access: 0.20
+    population: 0.15
+    income: 0.10
+    nightlights: 0.08
+    builtup: 0.05
+    cropland: 0.04
+    terrain: 0.03
+
+# --- Model settings (used by method: ml / bayesian / multitask) ---
+model:
+  # A candidate is a POSITIVE training label if within this distance (m) of the
+  # relevant official reference line (National Waterway / ferry route).
+  label_buffer_m: 5000
+  # Freight positive labels: official National Waterways (cargo-oriented, IWAI).
+  freight_label_paths:
+    - "data/national_waterways.geojson"
+  # Passenger positive labels: official ferry + steamer routes (Survey of India).
+  passenger_label_paths:
+    - "data/labels/SOI_Ferries.parquet"
+    - "data/labels/SOI_Steamer_service.parquet"
+  # Features fed to the single-model ml / bayesian methods.
+  feature_columns:
+    - water_permanence
+    - water_trend
+    - water_size
+    - width
+    - discharge
+    - freight_access
+    - population
+    - income
+    - nightlights
+    - builtup
+    - cropland
+    - terrain
+  # Feature groups for the multitask model (shared base + per-task features).
+  feature_groups:
+    base: [water_permanence, water_trend, water_size, width, discharge]
+    freight: [freight_access, cropland, builtup, nightlights, terrain]
+    passenger: [population, income, builtup, nightlights, terrain]
+  # Decision thresholds for the multitask model (probabilities in [0, 1]).
+  thresholds:
+    start: 0.5
+    freight: 0.5
+    passenger: 0.5
+  # Classical ML (Gradient Boosting) settings.
+  ml:
+    n_estimators: 300
+    max_depth: 3
+    learning_rate: 0.05
+    cv_folds: 5
+    random_state: 42
+  # Bayesian logistic regression (Laplace approximation) settings.
+  # Used by the single-head "bayesian" method.
+  bayesian:
+    prior_std: 2.0        # Gaussian prior std on standardized coefficients.
+    n_posterior_samples: 2000
+    random_state: 42
+  # Hierarchical, nonlinear, multi-task Bayesian model (method: multitask).
+  # A shared nonlinear representation (Random Fourier Features ~ RBF-kernel GP) is
+  # shared across the start / freight / passenger tasks; each task's weights are
+  # w_t = mu + delta_t with Gaussian priors (partial pooling). Fit jointly with a
+  # single Laplace posterior => calibrated per-task probabilities + uncertainty.
+  multitask:
+    # Number of Random Fourier Features (nonlinearity/capacity). 0 => linear model.
+    # n_random_features=300, lengthscale=4 chosen by 5-fold CV: a smooth nonlinearity
+    # that lifts out-of-sample start/passenger AUC without overfitting (a wigglier
+    # surface, e.g. small lengthscale, memorises the training labels and generalises
+    # worse). Re-tune with a CV sweep if you change the features.
+    n_random_features: 300
+    # RBF lengthscale on standardized features (smaller => wigglier decision surface).
+    rff_lengthscale: 4.0
+    # Prior std of the SHARED weights mu (cross-task knowledge).
+    prior_shared_std: 1.5
+    # Prior std of the per-task deviations delta_t (how far a task may diverge).
+    prior_task_std: 0.75
+    n_posterior_samples: 500
+    random_state: 42
+
+# --- Output ---
+output:
+  dir: "outputs"
+  ranked_csv: "candidates_ranked.csv"
+  geojson: "candidates.geojson"
+  map_html: "map.html"

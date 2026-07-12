@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Large / downloaded / regenerable data (never commit)
+data/
+cache/
+notebooks/cache/
+outputs/
+
+# Local scratch
+tmp_*.py
+*.log
+
+# OS
+.DS_Store
