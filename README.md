@@ -1,14 +1,56 @@
+<div align="center">
+
 # India River/Canal Boat Transport Siting
 
-Estimate the top places in India to start **boat-based transport on rivers/canals**,
-by combining multi-year water permanence with population, income, and goods-movement
-infrastructure into a single ranked shortlist.
+### A ranked, country-wide shortlist of where to start **river/canal boat transport** — fusing multi-decade satellite water permanence with population, income, and freight infrastructure through a Bayesian multi-task model.
 
-The pipeline does **not** hand-classify satellite tiles. It uses Google Earth Engine's
-validated datasets, most importantly the **JRC Global Surface Water** record
-(Landsat, 1984-2021), whose `seasonality` (months of water per year) and `recurrence`
-(year-to-year return) bands directly answer "is there navigable water here, all year,
-every year?".
+Earth Engine does the heavy raster math server-side; a hierarchical multi-task model learns from India's *official* National Waterways and ferry routes; the result is an interactive map of the best reaches to launch freight or passenger boats — each with a viability score **and its uncertainty**.
+
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white)](requirements.txt)
+[![Google Earth Engine](https://img.shields.io/badge/Google%20Earth%20Engine-free-4285F4.svg?logo=googleearth&logoColor=white)](https://earthengine.google.com)
+[![Model](https://img.shields.io/badge/model-Bayesian%20multi--task-8A2BE2.svg)](#modeling-scoringmethod)
+
+![Interactive siting map](docs/images/map.png)
+
+<sub>Interactive `outputs/map.html`: top-ranked river reaches coloured by recommended kind (freight / passenger / both), with a live slider to show the top 25 / 100 / 500 / all candidates over the full river network.</sub>
+
+</div>
+
+---
+
+## Approach at a glance
+
+**Goal.** Produce a ranked, country-wide shortlist of places to start boat-based
+(river/canal) transport - each with a lat/lon, a composite viability score, supporting
+layer values, and an interactive map.
+
+**Why not hand-classify satellite tiles?** Earth Engine already hosts validated,
+multi-decade datasets. The **JRC Global Surface Water** `seasonality` (0-12 months of
+water per year) and `recurrence` (% year-to-year return) bands directly encode "is
+there water here, all year, every year?" across 1984-2021 - far more reliable than
+eyeballing imagery. Heavy raster math runs server-side; we export only small tables.
+
+**Method.**
+1. **Navigable water** - keep only permanent, non-drying channels (seasonality /
+   occurrence / recurrence / trend gates) that are wide enough to be navigable
+   (a channel-width gate).
+2. **Candidates** - because boat routes are linear, each unit is a real river-centerline
+   **reach** (a fixed-length segment) with a midpoint lat/lon, not a grid cell.
+3. **Features per reach** - water permanence & stability, channel width & discharge,
+   population, income (Meta RWI), economic activity (night-lights, built-up), farm goods
+   (cropland), terrain, and freight access (distance to highways / rail + stations /
+   airports / industry).
+4. **Score** - a hierarchical, nonlinear **Bayesian multi-task** model learns from
+   India's official **National Waterways** (freight) and **ferry/steamer routes**
+   (passenger) to output a "start a boat here?" probability, per-kind scores with
+   **uncertainty**, and a recommended kind. A transparent weighted-sum mode is also
+   available.
+5. **Rank & export** the top-N (default 25, adjustable live on the map) as CSV +
+   GeoJSON + HTML map.
+
+The datasets are global, so the same pipeline runs for **any region/country** by
+changing the AOI - we have applied it to India here.
 
 ## What it produces
 
@@ -100,7 +142,8 @@ No multi-GB OSM download is needed for a normal run.
 python run_pipeline.py --config config.yaml
 ```
 
-Or explore interactively in `notebooks/explore.ipynb`.
+Or explore interactively in `notebooks/explore_india.ipynb`, or run the headless
+all-India script `explore_india.py`.
 
 ## Candidate generation - river reaches
 
@@ -186,20 +229,55 @@ similarly merges official jetties/terminals (off by default - it can leak label 
 
 ## Pipeline architecture
 
+```mermaid
+flowchart TD
+    subgraph SRC["Data sources — free &amp; global"]
+        R["HydroSHEDS rivers<br/>centrelines + discharge"]
+        W["JRC Global Surface Water<br/>seasonality · occurrence · recurrence"]
+        CTX["WorldPop · VIIRS lights<br/>GHSL built-up · WorldCover · SRTM slope"]
+        INF["Curated freight infra<br/>highways · rail + stations · airports · industry"]
+        RWI["Meta Relative Wealth Index<br/>(income proxy)"]
+        LAB["Weak labels<br/>National Waterways = freight<br/>ferry / steamer = passenger"]
+    end
+
+    R --> C["Build river reaches<br/>segment + channel-width gate"]
+    C --> EE["Earth Engine reduction<br/>per-reach features (batched)"]
+    W --> EE
+    CTX --> EE
+    EE --> AT["Attach freight infra + income"]
+    INF --> AT
+    RWI --> AT
+    AT --> H0
+
+    subgraph MT["Hierarchical Bayesian multi-task model"]
+        H0["Shared nonlinear representation<br/>(Random Fourier Features)"]
+        H0 --> HS["‘start a boat here?’ head"]
+        H0 --> HF["freight head"]
+        H0 --> HP["passenger head"]
+    end
+
+    LAB --> H0
+    HS --> RK["Rank + score with uncertainty<br/>novelty · trust · recommended kind"]
+    HF --> RK
+    HP --> RK
+    RK --> O1["candidates_ranked.csv"]
+    RK --> O2["candidates.geojson<br/>(reach lines)"]
+    RK --> O3["map.html<br/>top-N slider · kind-coloured reaches"]
+
+    classDef src fill:#eef6ff,stroke:#4a90d9,color:#123;
+    classDef step fill:#f5f5f5,stroke:#888,color:#111;
+    classDef model fill:#f3eefb,stroke:#756bb1,color:#123;
+    classDef out fill:#eafaf0,stroke:#3fa66a,color:#123;
+    class R,W,CTX,INF,RWI,LAB src;
+    class C,EE,AT,RK step;
+    class H0,HS,HF,HP model;
+    class O1,O2,O3 out;
 ```
-HydroSHEDS rivers -> river reaches (segment + width gate)
-        |
-        v  Earth Engine: JRC water + WorldPop + VIIRS + GHSL + WorldCover + SRTM
-   per-reach features  +  curated freight infra (+ optional OSM) + Meta RWI income
-        |
-        v  multitask model
-   shared "start?" head  ->  freight head (National Waterways labels)
-                             passenger head (ferry/steamer labels)
-        |
-        v
-   ranked reaches: start prob + kind + uncertainty + novelty/trust
-   -> CSV + line GeoJSON + kind-coloured map.html
-```
+
+<sup>Diagram renders on GitHub. Text fallback: HydroSHEDS rivers → reaches (segment +
+width gate) → Earth Engine features → attach infra + income → Bayesian multi-task model
+(shared representation → start / freight / passenger heads, trained on official waterway
+&amp; ferry labels) → ranked reaches with uncertainty → CSV + GeoJSON + interactive map.</sup>
 
 ## Notes and caveats
 
@@ -213,3 +291,35 @@ HydroSHEDS rivers -> river reaches (segment + width gate)
 - The Relative Wealth Index is a modelled proxy for relative income.
 - Reach length, width gate, features, model choice, and optional data sources are all
   explicit and tunable; the defaults are a starting point, not a recommendation.
+
+## Data licensing & attribution
+
+All datasets are free to use under their own terms; when redistributing outputs,
+retain their attributions:
+
+- **HydroSHEDS / Free-Flowing Rivers** — © WWF, free for non-commercial use.
+- **JRC Global Surface Water** — © European Union, CC BY 4.0.
+- **WorldPop** — CC BY 4.0.
+- **Meta Relative Wealth Index** — CC BY 4.0 (via HDX).
+- **VIIRS night-time lights / SRTM** — courtesy NASA/NOAA/USGS (public domain).
+- **ESA WorldCover** — CC BY 4.0.
+- **GHSL** — © European Union, free reuse with attribution.
+- **OpenStreetMap** (optional industrial layer, basemap tiles) — © OpenStreetMap
+  contributors, ODbL. Basemap tiles © CARTO.
+- **National Waterways / ferry & steamer routes** — official Indian government
+  (WRIS, Survey of India) sources.
+
+Google Earth Engine is free for research/non-commercial use; review its
+[terms of service](https://earthengine.google.com/terms/) for commercial use.
+
+## Disclaimer
+
+For **research and planning purposes only**. Scores estimate how similar a reach is
+to India's proven navigable/ferry routes — a strong signal, but a proxy, **not** an
+operational feasibility guarantee. Always validate on the ground before any decision.
+
+## License
+
+Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE).
+
+Copyright 2026 shivu-agr.
